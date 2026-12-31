@@ -1,0 +1,86 @@
+name: Kiadás
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - extension/manifest.json
+      - extension/**
+      - tools/build_xpi.py
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verzió kiolvasása
+        id: ver
+        run: |
+          version=$(python3 -c "import json; print(json.load(open('extension/manifest.json', encoding='utf-8'))['version'])")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+      - name: Kiadás létezésének ellenőrzése
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ steps.ver.outputs.tag }}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: XPI építése
+        if: steps.check.outputs.exists == 'false'
+        run: python3 tools/build_xpi.py
+
+      - name: Aláíratlan kiadás közzététele
+        if: steps.check.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${{ steps.ver.outputs.version }}"
+          tag="${{ steps.ver.outputs.tag }}"
+          xpi="dist/balnaskip-${version}.xpi"
+          sha=$(sha256sum "$xpi" | awk '{print $1}')
+
+          python3 - "$version" "$xpi" "$sha" <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          version, xpi, sha = sys.argv[1:4]
+          changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          match = re.search(
+              r"^## " + re.escape(version) + r"\s*\n(.*?)(?=^## |\Z)",
+              changelog,
+              re.MULTILINE | re.DOTALL,
+          )
+          changes = match.group(1).strip() if match else ""
+          notes = f"""BálnaSkip {version}
+
+          {changes}
+
+          ## Letöltés
+
+          - `{xpi}` – **aláíratlan** build. Az AMO-s aláírás elkészülte után a csatolt
+            fájl cserélődik az aláírt változatra.
+          - SHA-256: `{sha}`
+
+          Telepítés: `about:addons` → fogaskerék → **Install Add-on From File…**.
+          Aláíratlan XPI-hez Waterfox / Firefox Developer Edition / Nightly alatt
+          `xpinstall.signatures.required = false` kellhet.
+          """
+          pathlib.Path("release-notes.md").write_text(notes, encoding="utf-8")
+          PY
+
+          gh release create "$tag" "$xpi" \
+            --target "$GITHUB_SHA" \
+            --title "BálnaSkip $version" \
+            --notes-file release-notes.md

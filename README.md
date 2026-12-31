@@ -38,17 +38,21 @@ A kiegészítő csak a `https://www.youtube.com/@sulytalanbalna` csatorna videó
 
 ### Aláírás
 
-A kiadott XPI **Mozilla által aláírt** (AMO, self-distribution), így a sima Firefox
-Release-ben is telepíthető, és nem kell az `xpinstall.signatures.required` beállítással
-bajlódni.
+Az új kiadások automatikusan, **aláíratlan** XPI-vel kerülnek fel a Releases oldalra
+(a manifest verziójának növelésekor a GitHub Actions buildeli és publikálja a
+csomagot). Az AMO-s aláírás utólag történik: amikor elkészül, a kiadáshoz csatolt
+XPI-t le kell cserélni az aláírt változatra.
 
-Az aláírt fájl a `META-INF/` aláírást is tartalmazza, ezért **utólag nem szabad
-módosítani** – minden változtatás érvényteleníti az aláírást. Új verzióhoz új
-feltöltés és új aláírás kell.
+Az aláírt XPI **Mozilla által aláírt** (AMO, self-distribution), így a sima Firefox
+Release-ben is telepíthető, és nem kell az `xpinstall.signatures.required`
+beállítással bajlódni. Az aláírt fájl a `META-INF/` aláírást is tartalmazza, ezért
+**utólag nem szabad módosítani** – minden változtatás érvényteleníti az aláírást.
+Új verzióhoz új feltöltés és új aláírás kell.
 
-Ha saját, aláíratlan fejlesztői buildet töltesz be, ahhoz továbbra is kell a
-`xpinstall.signatures.required = false` beállítás (Waterfox, Firefox Developer Edition,
-Nightly), vagy az `about:debugging#/runtime/this-firefox` oldali ideiglenes betöltés.
+Amíg a kiadás csak aláíratlan XPI-t tartalmaz, Waterfox / Firefox Developer Edition /
+Nightly alatt `xpinstall.signatures.required = false` szükséges, vagy az
+`about:debugging#/runtime/this-firefox` oldali ideiglenes betöltés. Fejlesztői
+buildhez szintén ez a két lehetőség van.
 
 ## Használat
 
@@ -152,6 +156,12 @@ python tools/build_xpi.py --env masik.env
 A kész csomag neve `balnaskip-<verzió>.xpi` (a `short_name`-ből képzett ASCII
 slug + a manifest verziószáma). A `dist/` nincs verziókövetve; a kiadott XPI a
 Releases oldalon érhető el.
+
+Új kiadás: emeld a verziót az `extension/manifest.json` fájlban, írd le a
+változásokat a `CHANGELOG.md` megfelelő `## <verzió>` szakaszában, majd pushold a
+`main` ágra. A `.github/workflows/release.yml` ezután buildeli a
+`balnaskip-<verzió>.xpi` fájlt, és ha még nincs `v<verzió>` kiadás, létrehozza azt
+aláíratlan XPI-vel. A már létező kiadást nem írja felül.
 
 ## Adatvédelem
 
