@@ -48,9 +48,10 @@ jobs:
           version="${{ steps.ver.outputs.version }}"
           tag="${{ steps.ver.outputs.tag }}"
           xpi="dist/balnaskip-${version}.xpi"
+          xpi_name="balnaskip-${version}.xpi"
           sha=$(sha256sum "$xpi" | awk '{print $1}')
 
-          python3 - "$version" "$xpi" "$sha" <<'PY'
+          python3 - "$version" "$xpi_name" "$sha" <<'PY'
           import pathlib
           import re
           import sys
