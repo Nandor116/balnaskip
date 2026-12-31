@@ -1,7 +1,8 @@
 # BálnaSkip – Súlytalan reklámskip
 
 Firefox/Waterfox kiegészítő, amely a **Súlytalan** csatorna videóinak elején felismeri a
-„Bálna, te súlytalan …” trigger mondatot, majd **5,5 másodperccel előreugrik**.
+„Bálna, te súlytalan …” trigger mondatot, majd **a reklám végére ugrik** (a reklám
+hosszától függően általában 5–9 másodpercet).
 
 A kiegészítő csak a `https://www.youtube.com/@sulytalanbalna` csatorna videóin aktív.
 
@@ -10,8 +11,14 @@ A kiegészítő csak a `https://www.youtube.com/@sulytalanbalna` csatorna videó
 ## Mit tud?
 
 - A videó első **5 percében** keresi a trigger mondatot a magyar feliratban.
-- Tolerálja az automatikus beszédfelismerés tipikus hibáit: `Bálla`, `Bál`, `Bála`, `sújtalan`.
-- A trigger után **5,5 mp**-es ugrás, a videó aktuális pozíciójából.
+- Tolerálja az automatikus beszédfelismerés tipikus hibáit: `Bálla`, `Bál`, `Bála`,
+  `sújtalan`, valamint a név elhallását (`Bálint`, `Barna`, `Balázs`, `Báró`, `Bár`, `Már`).
+- A trigger után **a reklám végére ugrik**, így a rövidebb (5,5 mp-es) és a hosszabb
+  (pl. karácsonyi vagy Black Friday) reklámspotok is teljesen kimaradnak.
+- A reklám felismerése a megszokott helyen, a trigger után történik, és a szöveg
+  hasonlóságára épül (iPon, akció, ajánlat, rendelés stb.), ezért egy új reklámváltozat
+  akkor is működik, ha nem szó szerint ugyanaz hangzik el. Ha nem ismer fel reklámot,
+  tartaléként a régi **5,5 mp**-es ugrást használja.
 - **Visszavonás** a képernyőn megjelenő toastból vagy a popupból.
 - Ha visszatekérsz a trigger elé, a figyelés **újra aktiválódik**.
 - Kezeli a YouTube SPA-navigációját, a reklám alatti időszakot és az újraindított videóelemet.
@@ -68,15 +75,23 @@ kiegészítő saját originjéről a YouTube `403`-at ad. A háttérlap csak a b
 inicializálásáért felel; a felismerés, az ugrás és a visszavonás állapota a content
 scriptben marad, így a popup bezárása nem szakítja meg a működést.
 
+Az ugrás célidejét a feliratból számolja: a trigger után megkeresi a reklámszerű
+mondatokat (márkanév vagy több akciós/webshopos kifejezés együtt), és a reklám utolsó
+mondatának végére tesz. A reklám mondatai több feliratblokkra is széteshetnek, vagy
+a felirat a reklám végét a következő tartalmi mondattal egy blokkba vonhatja össze –
+ezeket a mondathatárok és a szöveghosszból becsült időpont kezeli.
+
 ## Korlátok
 
 - Magyar felirat (vagy átirat) nélkül nem tudja felismerni a triggeret.
 - Ha a YouTube PO-token védelmet kér, vagy üres feliratot ad, a kiegészítő hibát jelez.
-- Nem általános reklámblokkoló: kizárólag a konkrét trigger mondatra reagál.
+- Nem általános reklámblokkoló: kizárólag a trigger után következő, hasonló
+  reklámspotokra reagál.
 - A trigger csak az első 5 percben keresendő; későbbi előfordulásokat nem kezel.
 - Ha a videó a trigger után indul, az ugrás kimarad („A trigger már elhangzott”).
-- A skip hossza fix **5,5 mp**; hosszabb reklám esetén a visszatekeréssel lehet újra
-  aktiválni a figyelést.
+- Ha a reklám szövege annyira más, hogy a hasonlósági felismerés nem találja meg, a
+  tartalék **5,5 mp**-es ugrás marad; ilyenkor a visszatekeréssel lehet újra aktiválni
+  a figyelést.
 
 ## Kompatibilitás
 
@@ -156,6 +171,8 @@ nem gyűjt és nem továbbít adatot.
 
 ## Verzió
 
+- **1.2.0** – a skip a reklám végére ugrik; új reklámspotok (karácsonyi, Black Friday)
+  felismerése szöveghasonlósággal; jobb ASR-tűrés a trigger nevénél.
 - **1.1.1** – AMO-kompatibilis manifest: `data_collection_permissions` mező hozzáadva.
 - **1.1.0** – a skip hossza 5 mp-ről 5,5 mp-re nőtt; a popup és a toast szövege frissült.
 - **1.0.0** – első kiadás.

@@ -229,3 +229,95 @@ test("rejects an unrelated use of súlytalan without the phrase", () => {
   ];
   assert.equal(core.findTrigger(cues), null);
 });
+
+test("skips to the end of the classic iPon ad even when it is merged with content", () => {
+  const cues = [
+    cue(155.64, 7.44, ">> Bála. Te súlytalan [ __ ] vagy."),
+    cue(160.4, 5.96, ">> Ipon.hu, ahol a vásárlás közösséget"),
+    cue(163.08, 5.88, "épít. Nos, hát igen, vége ennek a"),
+    cue(166.36, 5.88, "rendkívül hosszú évnek is."),
+  ];
+  const trigger = core.findTrigger(cues);
+  assert.ok(trigger);
+  assert.ok(trigger.skipTargetTime > 163.2 && trigger.skipTargetTime < 164.2);
+  assert.equal(trigger.skipTargetTime, 163.563);
+});
+
+test("adapts the skip to the longer Christmas ad spot", () => {
+  const cues = [
+    cue(25.12, 5.52, ">> Bála, te súlytalan [ __ ] vagy."),
+    cue(28.6, 4.04, ">> Mizu, Jézuska? Ott lesz minden időben a"),
+    cue(30.64, 4.04, "fal alatt? Ha az iPon-tól rendelsz,"),
+    cue(32.64, 3.28, "egész biztosan."),
+    cue(34.68, 3.72, ">> Hát, bevallom őszintén, hogy nem"),
+  ];
+  const trigger = core.findTrigger(cues);
+  assert.ok(trigger);
+  assert.equal(trigger.skipTargetTime, 34.53);
+});
+
+test("skips a multi-sentence Black Friday ad", () => {
+  const cues = [
+    cue(28.2, 5.5, ">> Bálna, te súlytalan vagy."),
+    cue(31.5, 4.3, ">> Black Friday akciók az Iponnál. Töröld"),
+    cue(33.7, 3.3, "le az Ipon appot és csapj le a legjobb"),
+    cue(35.8, 2.8, "ajánlatainkra."),
+    cue(37, 3.3, ">> De még mielőtt tovább gyűrűzne ez a"),
+  ];
+  const trigger = core.findTrigger(cues);
+  assert.ok(trigger);
+  assert.equal(trigger.skipTargetTime, 36.85);
+});
+
+test("does not extend the skip into content that mentions Christmas or shopping", () => {
+  const cues = [
+    cue(31.8, 7.36, ">> Bár te súlytalan vagy."),
+    cue(36.32, 3.72, ">> ipon.hu, ahol a vásárlás közösséget"),
+    cue(39.16, 2.68, "épít."),
+    cue(40.04, 3.72, ">> A karácsony elvileg a szeretet, a"),
+    cue(41.84, 3.56, "pihenés és a családdal töltött minőségi"),
+    cue(43.76, 2.88, "idő ünnepe. Szeretnék rendelni egy pizzát."),
+  ];
+  const trigger = core.findTrigger(cues);
+  assert.ok(trigger);
+  assert.equal(trigger.skipTargetTime, 39.89);
+});
+
+test("recognizes ASR-misheard trigger names and split cues", () => {
+  const variants = [
+    [cue(29.8, 4.5, ">> Bálint, te súlytalan vagy.")],
+    [cue(32.6, 3.3, ">> Bálint,"), cue(33.6, 4.6, "te súlytalan [ __ ] vagy.")],
+    [cue(36.7, 4.5, ">> Barna, te súlytalan [ __ ] vagy.")],
+    [cue(35.8, 3.3, ">> Balázs,"), cue(36.8, 4.7, "te súlytalan [ __ ] vagy.")],
+    [cue(35.9, 5.6, ">> Báró, te súlytalan vagy.")],
+    [cue(12.9, 7.44, ">> Bár te súlytalan [ __ ] vagy.")],
+  ];
+  for (const cues of variants) {
+    const trigger = core.findTrigger(cues);
+    assert.ok(trigger, "should detect: " + cues.map((c) => c.text).join(" "));
+  }
+});
+
+test("accepts the trigger when the ASR drops the closing word at a cue end", () => {
+  const cues = [
+    cue(83, 5.52, ">> Már te súlytalan"),
+    cue(86.4, 4.48, ">> Mizu Jézuska? Ott lesz minden időben a"),
+    cue(88.52, 3.38, "fa alatt? Ha az iPon-tól rendelsz, egész"),
+    cue(90.88, 2.56, "biztosan."),
+    cue(91.9, 4.06, ">> Először is jogán nyilván el kell"),
+  ];
+  const trigger = core.findTrigger(cues);
+  assert.ok(trigger);
+  assert.equal(trigger.matchedText, "mar te sulytalan");
+  assert.equal(trigger.skipTargetTime, 91.75);
+});
+
+test("keeps the fixed-length fallback when no similar ad is found", () => {
+  const cues = [
+    cue(10, 4, "Bálna, te súlytalan vagy."),
+    cue(15, 4, "Valami tartalom, ami nem reklám."),
+  ];
+  const trigger = core.findTrigger(cues);
+  assert.ok(trigger);
+  assert.equal(trigger.skipTargetTime, null);
+});

@@ -36,11 +36,11 @@
     },
     armed: {
       label: "Figyelem a trigger mondatot",
-      detail: "A felismerés után 5,5 másodpercet ugrik előre.",
+      detail: "A felismerés után a reklám végére ugrik.",
     },
     skipped: {
       label: "Reklám átugorva",
-      detail: "5,5 másodperccel előrébb jársz.",
+      detail: "A reklám végére értél.",
     },
     undone: {
       label: "Visszavonva",
@@ -124,12 +124,12 @@
       detail =
         "A trigger kb. " +
         formatTimestamp(data.triggerTime) +
-        "-nél várható · utána 5,5 mp ugrás.";
+        "-nél várható · utána a reklám végére ugrik.";
     } else if (status === "skipped" && data) {
       detail =
         "A reklám átugorva" +
-        (Number.isFinite(data.triggerTime)
-          ? " (trigger: " + formatTimestamp(data.triggerTime) + ")"
+        (Number.isFinite(data.lastSkipSeconds)
+          ? " (" + String(data.lastSkipSeconds).replace(".", ",") + " mp)"
           : "") +
         ".";
     }

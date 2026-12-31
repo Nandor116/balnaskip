@@ -101,6 +101,12 @@
       "data-balna-skip-trigger",
       state.trigger ? state.trigger.triggerTime : ""
     );
+    setDataAttribute(
+      "data-balna-skip-target",
+      state.trigger && Number.isFinite(state.trigger.skipTargetTime)
+        ? state.trigger.skipTargetTime
+        : ""
+    );
     setDataAttribute("data-balna-skip-source", state.source || "");
     setDataAttribute("data-balna-skip-message", state.detail);
     console.info(
@@ -910,6 +916,17 @@
     state.toastTimer = setTimeout(removeToast, 10000);
   }
 
+  function getAdSkipTarget() {
+    if (
+      state.trigger &&
+      Number.isFinite(state.trigger.skipTargetTime) &&
+      state.trigger.skipTargetTime > 0
+    ) {
+      return state.trigger.skipTargetTime;
+    }
+    return null;
+  }
+
   function performSkip(video) {
     if (!state.enabled || !state.trigger || !state.video) {
       return false;
@@ -921,32 +938,39 @@
     const maxTime =
       Number.isFinite(video.duration) && video.duration > 0
         ? video.duration - 0.25
-        : from + state.skipSeconds;
-    const target = Math.min(from + state.skipSeconds, maxTime);
+        : null;
+    const adTarget = getAdSkipTarget();
+    const requestedTarget = adTarget != null ? adTarget : from + state.skipSeconds;
+    const target =
+      maxTime != null ? Math.min(requestedTarget, maxTime) : requestedTarget;
     if (!Number.isFinite(target) || target <= from + 0.5) {
       return false;
     }
+    const jumpSeconds = Math.round((target - from) * 10) / 10;
 
     state.lastSkip = {
       from: from,
       to: target,
       at: Date.now(),
       undone: false,
+      seconds: jumpSeconds,
     };
     state.hasSkipped = true;
     state.skipCount += 1;
     state.suppress = false;
     state.suppressUntil = 0;
     state.lastTime = target;
-    setStatus("skipped", formatSeconds(state.skipSeconds) + " mp-es ugrás");
+    setStatus("skipped", formatSeconds(jumpSeconds) + " mp-es ugrás");
     seekToTime(video, target);
-    createToast(state.skipSeconds);
+    createToast(jumpSeconds);
     console.info(
       "[BálnaSkip] Ugrás: " +
         from.toFixed(2) +
         " → " +
         target.toFixed(2) +
-        " mp"
+        " mp (" +
+        formatSeconds(jumpSeconds) +
+        " mp)"
     );
     return true;
   }
@@ -959,9 +983,13 @@
     }
     lastSkip.undone = true;
     state.suppress = true;
+    const skippedSeconds =
+      Number.isFinite(lastSkip.seconds) && lastSkip.seconds > 0
+        ? lastSkip.seconds
+        : state.skipSeconds;
     state.suppressUntil = Math.max(
       lastSkip.to + 2,
-      lastSkip.from + state.skipSeconds + 2
+      lastSkip.from + skippedSeconds + 2
     );
     state.lastTime = lastSkip.from;
     seekToTime(video, lastSkip.from);
@@ -1176,17 +1204,25 @@
     attachWatcher(player.video, token);
 
     const now = player.video.currentTime;
-    if (
-      Number.isFinite(now) &&
-      now >= state.trigger.triggerTime &&
-      now - state.trigger.triggerTime <= 12
-    ) {
-      if (performSkip(player.video)) {
+    if (Number.isFinite(now) && now >= state.trigger.triggerTime) {
+      const adTarget = getAdSkipTarget();
+      if (adTarget != null) {
+        if (now < adTarget - 0.5) {
+          if (performSkip(player.video)) {
+            state.armed = false;
+          }
+        } else {
+          state.armed = false;
+          setStatus("missed", "A reklám már elhangzott.");
+        }
+      } else if (now - state.trigger.triggerTime <= 12) {
+        if (performSkip(player.video)) {
+          state.armed = false;
+        }
+      } else {
         state.armed = false;
+        setStatus("missed", "A videó a trigger után indult.");
       }
-    } else if (Number.isFinite(now) && now > state.trigger.triggerTime + 12) {
-      state.armed = false;
-      setStatus("missed", "A videó a trigger után indult.");
     }
   }
 
@@ -1278,6 +1314,8 @@
       channelMatch: state.channelMatch,
       source: state.source,
       triggerTime: state.trigger ? state.trigger.triggerTime : null,
+      skipTargetTime: getAdSkipTarget(),
+      lastSkipSeconds: state.lastSkip ? state.lastSkip.seconds : null,
       canUndo: Boolean(state.lastSkip && !state.lastSkip.undone && state.video),
       skipCount: state.skipCount,
       skipSeconds: state.skipSeconds,

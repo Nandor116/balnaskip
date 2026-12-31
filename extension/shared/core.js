@@ -22,6 +22,39 @@
   const DEFAULT_SKIP_SECONDS = 5.5;
   const CHARACTERS_PER_SECOND = 12;
 
+  // How far after the trigger the ad spot is searched for. The known spots
+  // end 5-10 seconds after the trigger, so 15 seconds leaves some headroom.
+  const AD_LOOKAHEAD_SECONDS = 15;
+  // Two ad sentences may be separated by a markerless sentence (for example
+  // a continuation line) at most this long apart.
+  const AD_BRIDGE_GAP_SECONDS = 4;
+  // If the ad ends in the middle of a cue, land just after the estimated end.
+  const AD_END_PAD_SECONDS = 0.15;
+  // If the next (content) cue starts a new cue, stop slightly before it.
+  const AD_BOUNDARY_LEAD_SECONDS = 0.15;
+
+  // Keywords that identify the sponsored ad spots the channel uses. They are
+  // matched on normalized text (lowercase, no accents, no punctuation), so
+  // small wording changes in a new campaign still count as the same ad.
+  // Strong markers are brand names; generic markers are offer/shop wording.
+  // A sentence counts as ad-like when it has a strong marker or at least two
+  // generic markers, so ordinary content about a topic cannot trigger a skip.
+  const AD_STRONG_PATTERNS = [
+    /(?:^| )ipon/,
+    /(?:^| )black friday(?: |$)/,
+  ];
+  const AD_GENERIC_PATTERNS = [
+    /(?:^| )akcio/,
+    /(?:^| )ajanlat/,
+    /(?:^| )vasarl/,
+    /(?:^| )kozosseg/,
+    /(?:^| )rendel(?:sz|j|d|jetek|junk|ni|nek|tek|tol|ned)(?: |$)/,
+    /(?:^| )kupon/,
+    /(?:^| )kedvezmen/,
+    /(?:^| )szallit/,
+    /(?:^| )torold(?: |$)/,
+  ];
+
   const BALNA_EXACT = new Set(["balna", "balla", "bala", "bal"]);
   const BALNA_FUZZY_TARGET = "balna";
   const SULYTALAN_EXACT = new Set(["sulytalan", "sujtalan"]);
@@ -416,6 +449,294 @@
     return cue.start + offset;
   }
 
+  function plainCueText(value) {
+    // parseTimedText decodes entities once; the timedtext feed itself sometimes
+    // double-encodes the ">>" speaker markers, so decode one more time here.
+    return stripAnnotations(decodeEntities(String(value == null ? "" : value)));
+  }
+
+  function adMarkerScore(normalized) {
+    if (!normalized) {
+      return 0;
+    }
+    let score = 0;
+    for (const pattern of AD_STRONG_PATTERNS) {
+      if (pattern.test(normalized)) {
+        score += 2;
+      }
+    }
+    for (const pattern of AD_GENERIC_PATTERNS) {
+      if (pattern.test(normalized)) {
+        score += 1;
+      }
+    }
+    return score;
+  }
+
+  function estimateOffsetWithinCue(cue, rawPrefix) {
+    const speechLength = Math.max(
+      0.2,
+      normalizeText(rawPrefix).length / CHARACTERS_PER_SECOND
+    );
+    const duration =
+      Number.isFinite(cue.duration) && cue.duration > 0
+        ? cue.duration
+        : speechLength;
+    return Math.max(0.2, Math.min(speechLength, duration));
+  }
+
+  /*
+   * Builds sentence-level objects from the cues after the trigger. Sentences
+   * can span multiple cues, and one cue can contain several sentences (the
+   * ASR sometimes merges the end of the ad with the first content sentence).
+   */
+  function buildSentenceTimeline(cues, startIndex, maxStartTime) {
+    const sentences = [];
+    let current = null;
+    for (let cueIndex = startIndex; cueIndex < cues.length; cueIndex++) {
+      const cue = cues[cueIndex];
+      if (!cue) {
+        continue;
+      }
+      if (Number.isFinite(maxStartTime) && cue.start > maxStartTime) {
+        break;
+      }
+      if (!Number.isFinite(cue.start)) {
+        continue;
+      }
+      const text = plainCueText(cue.text);
+      if (!text) {
+        continue;
+      }
+      const pieces = [];
+      const boundaryRegex = /[.!?…]+(?=\s|$)/g;
+      let cursor = 0;
+      let match;
+      while ((match = boundaryRegex.exec(text))) {
+        const end = match.index + match[0].length;
+        pieces.push({ start: cursor, end: end, ends: true });
+        cursor = end;
+      }
+      if (cursor < text.length) {
+        pieces.push({ start: cursor, end: text.length, ends: false });
+      }
+      for (const piece of pieces) {
+        const normalized = normalizeText(text.slice(piece.start, piece.end));
+        if (!normalized) {
+          continue;
+        }
+        if (!current) {
+          const startOffset =
+            piece.start === 0
+              ? 0
+              : estimateOffsetWithinCue(cue, text.slice(0, piece.start));
+          current = {
+            normalized: normalized,
+            startTime: cue.start + startOffset,
+            cueIndex: cueIndex,
+          };
+        } else {
+          current.normalized = (current.normalized + " " + normalized).trim();
+        }
+        if (piece.ends) {
+          const endsAtCueEnd = !text.slice(piece.end).trim();
+          const nextCue = cues[cueIndex + 1];
+          if (
+            endsAtCueEnd &&
+            nextCue &&
+            Number.isFinite(nextCue.start) &&
+            nextCue.start > cue.start
+          ) {
+            current.endTime = nextCue.start;
+            current.endKind = "boundary";
+            current.boundaryTime = nextCue.start;
+          } else {
+            current.endTime =
+              cue.start + estimateOffsetWithinCue(cue, text.slice(0, piece.end));
+            current.endKind = "estimated";
+            current.boundaryTime = null;
+          }
+          current.endCueIndex = cueIndex;
+          sentences.push(current);
+          current = null;
+        }
+      }
+    }
+    return sentences;
+  }
+
+  /*
+   * Finds where the sponsor spot after the trigger ends, based on the ad-like
+   * sentences near the usual position. Returns null when nothing similar is
+   * found, in which case the caller keeps the fixed-length fallback skip.
+   */
+  function findAdSkipTarget(cues, trigger, options) {
+    const settings = Object.assign(
+      {
+        lookahead: AD_LOOKAHEAD_SECONDS,
+        bridgeGap: AD_BRIDGE_GAP_SECONDS,
+        endPad: AD_END_PAD_SECONDS,
+        boundaryLead: AD_BOUNDARY_LEAD_SECONDS,
+      },
+      options || {}
+    );
+    if (!Array.isArray(cues) || !cues.length || !trigger) {
+      return null;
+    }
+
+    let startIndex = -1;
+    if (Number.isInteger(trigger.finalCueIndex) && trigger.finalCueIndex >= 0) {
+      startIndex = trigger.finalCueIndex + 1;
+    } else if (Number.isFinite(trigger.finalCueStart)) {
+      for (let i = 0; i < cues.length; i++) {
+        if (cues[i] && Math.abs(cues[i].start - trigger.finalCueStart) < 0.001) {
+          startIndex = i + 1;
+          break;
+        }
+      }
+    }
+    if (startIndex < 0 || startIndex >= cues.length) {
+      return null;
+    }
+
+    const anchorTime = Number.isFinite(trigger.finalCueStart)
+      ? trigger.finalCueStart
+      : trigger.triggerTime;
+    if (!Number.isFinite(anchorTime)) {
+      return null;
+    }
+    const sentences = buildSentenceTimeline(
+      cues,
+      startIndex,
+      anchorTime + settings.lookahead
+    );
+
+    let firstAd = -1;
+    let lastAd = -1;
+    for (let i = 0; i < sentences.length; i++) {
+      const sentence = sentences[i];
+      if (adMarkerScore(sentence.normalized) < 2) {
+        continue;
+      }
+      if (firstAd < 0) {
+        firstAd = i;
+        lastAd = i;
+        continue;
+      }
+      if (sentence.startTime - sentences[lastAd].endTime <= settings.bridgeGap) {
+        lastAd = i;
+      } else {
+        break;
+      }
+    }
+    if (firstAd < 0) {
+      return null;
+    }
+
+    const last = sentences[lastAd];
+    let targetTime;
+    if (last.endKind === "boundary" && Number.isFinite(last.boundaryTime)) {
+      targetTime = last.boundaryTime - settings.boundaryLead;
+    } else {
+      targetTime = last.endTime + settings.endPad;
+    }
+    if (!Number.isFinite(targetTime) || targetTime <= trigger.triggerTime + 0.5) {
+      return null;
+    }
+    return {
+      targetTime: Math.round(targetTime * 1000) / 1000,
+      startTime: Math.round(sentences[firstAd].startTime * 1000) / 1000,
+      matchedText: last.normalized,
+      sentenceCount: lastAd - firstAd + 1,
+    };
+  }
+
+  function finalizeTrigger(trigger, cues) {
+    const adTarget = findAdSkipTarget(cues, trigger);
+    trigger.adMarkerTime = adTarget ? adTarget.startTime : null;
+    trigger.skipTargetTime = adTarget ? adTarget.targetTime : null;
+    return trigger;
+  }
+
+  function findRelaxedTrigger(tokens, cues, settings) {
+    // The ASR frequently mishears "Bálna" ("Bálint", "Bálint,", "Barna",
+    // "Balázs", "Báró", "Bár", "Már"), so the reliable part is the direct
+    // address "te súlytalan ..." right before the ad.
+    for (let j = 2; j < tokens.length; j++) {
+      const middle = tokens[j];
+      if (!isSulytalanToken(middle.word)) {
+        continue;
+      }
+      if (tokens[j - 1].word !== "te") {
+        continue;
+      }
+      const first = tokens[j - 2];
+      if (middle.cueStart - first.cueStart > settings.maxPhraseSeconds) {
+        continue;
+      }
+      const lastTailIndex = Math.min(
+        tokens.length - 1,
+        j + settings.maxTokenGap
+      );
+      for (let k = j + 1; k <= lastTailIndex; k++) {
+        const tail = tokens[k];
+        if (!isTailToken(tail.word)) {
+          continue;
+        }
+        if (tail.cueStart - first.cueStart > settings.maxPhraseSeconds) {
+          break;
+        }
+        const finalCue = cues[tail.cueIndex];
+        if (!finalCue || finalCue.start > settings.maxTime) {
+          continue;
+        }
+        const triggerTime = estimateTriggerTime(finalCue, tail.charEnd);
+        return {
+          matchedText: tokens
+            .slice(j - 2, k + 1)
+            .map(function (token) {
+              return token.word;
+            })
+            .join(" "),
+          triggerTime: Math.round(triggerTime * 1000) / 1000,
+          finalCueStart: finalCue.start,
+          finalCueEnd: finalCue.start + finalCue.duration,
+          finalCueIndex: tail.cueIndex,
+          firstCueStart: first.cueStart,
+          firstCharStart: first.charEnd - first.word.length,
+          lastWord: tail.word,
+          confidence: 0.8,
+        };
+      }
+      // Some ASR tracks drop the closing word ("Már te súlytalan"). Accept
+      // that only when the phrase ends the cue, so a random "te súlytalan"
+      // mid-sentence does not arm the skip.
+      const nextToken = tokens[j + 1];
+      const endsCue = !nextToken || nextToken.cueIndex !== middle.cueIndex;
+      const finalCue = cues[middle.cueIndex];
+      if (endsCue && finalCue && finalCue.start <= settings.maxTime) {
+        const triggerTime = estimateTriggerTime(finalCue, middle.charEnd);
+        return {
+          matchedText: tokens
+            .slice(j - 2, j + 1)
+            .map(function (token) {
+              return token.word;
+            })
+            .join(" "),
+          triggerTime: Math.round(triggerTime * 1000) / 1000,
+          finalCueStart: finalCue.start,
+          finalCueEnd: finalCue.start + finalCue.duration,
+          finalCueIndex: middle.cueIndex,
+          firstCueStart: first.cueStart,
+          firstCharStart: first.charEnd - first.word.length,
+          lastWord: middle.word,
+          confidence: 0.7,
+        };
+      }
+    }
+    return null;
+  }
+
   function findTrigger(cues, options) {
     const settings = Object.assign(
       {
@@ -473,25 +794,30 @@
           const confidence =
             0.8 + (exactBalna ? 0.1 : 0) + (exactSulytalan ? 0.05 : 0) +
             (isVagy ? 0.05 : 0);
-          return {
-            matchedText: tokens
-              .slice(i, k + 1)
-              .map(function (token) {
-                return token.word;
-              })
-              .join(" "),
-            triggerTime: Math.round(triggerTime * 1000) / 1000,
-            finalCueStart: finalCue.start,
-            finalCueEnd: finalCue.start + finalCue.duration,
-            firstCueStart: first.cueStart,
-            firstCharStart: first.charEnd - first.word.length,
-            lastWord: tail.word,
-            confidence: Math.round(confidence * 1000) / 1000,
-          };
+          return finalizeTrigger(
+            {
+              matchedText: tokens
+                .slice(i, k + 1)
+                .map(function (token) {
+                  return token.word;
+                })
+                .join(" "),
+              triggerTime: Math.round(triggerTime * 1000) / 1000,
+              finalCueStart: finalCue.start,
+              finalCueEnd: finalCue.start + finalCue.duration,
+              finalCueIndex: tail.cueIndex,
+              firstCueStart: first.cueStart,
+              firstCharStart: first.charEnd - first.word.length,
+              lastWord: tail.word,
+              confidence: Math.round(confidence * 1000) / 1000,
+            },
+            cues
+          );
         }
       }
     }
-    return null;
+    const relaxed = findRelaxedTrigger(tokens, cues, settings);
+    return relaxed ? finalizeTrigger(relaxed, cues) : null;
   }
 
   return {
@@ -506,6 +832,7 @@
     parsePanelTranscript: parsePanelTranscript,
     parseTimestamp: parseTimestamp,
     findTrigger: findTrigger,
+    findAdSkipTarget: findAdSkipTarget,
     levenshtein: function (a, b) {
       return levenshtein(a, b, Math.max(String(a).length, String(b).length));
     },
